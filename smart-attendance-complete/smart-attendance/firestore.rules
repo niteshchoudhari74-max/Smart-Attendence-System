@@ -1,0 +1,139 @@
+rules_version = '2';
+
+// Smart Attendance Management System — Firestore Security Rules
+// Default deny. Roles come from Auth custom claims that ONLY Cloud Functions can set.
+//   request.auth.token.role   : 'admin' | 'teacher' | 'student'
+//   request.auth.token.active : true when the account is approved and enabled
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ---------- helpers ----------
+    function signedIn() {
+      return request.auth != null;
+    }
+    function isActiveUser() {
+      return signedIn() && request.auth.token.active == true;
+    }
+    function hasRole(r) {
+      return isActiveUser() && request.auth.token.role == r;
+    }
+    function isAdmin()   { return hasRole('admin'); }
+    function isTeacher() { return hasRole('teacher'); }
+    function isStudent() { return hasRole('student'); }
+
+    function studentClassId() {
+      return get(/databases/$(database)/documents/users/$(request.auth.uid)).data.classId;
+    }
+
+    // Admin master-data writes must be stamped with the caller and server time,
+    // so the audit trigger can attribute them and clients cannot forge another actor.
+    function stamped() {
+      return request.resource.data.updatedBy == request.auth.uid
+          && request.resource.data.updatedAt == request.time;
+    }
+    function validName(v) {
+      return v is string && v.size() >= 1 && v.size() <= 100;
+    }
+    function validCode(v) {
+      return v is string && v.size() >= 1 && v.size() <= 20;
+    }
+
+    // ---------- users ----------
+    // Read-only for clients. Creation/updates go through Cloud Functions (Admin SDK).
+    match /users/{uid} {
+      allow get: if signedIn() && (request.auth.uid == uid || isAdmin());
+      // Teachers may list students only (query must filter role == 'student').
+      allow list: if isAdmin() || (isTeacher() && resource.data.role == 'student');
+      allow write: if false;
+    }
+
+    // ---------- master data (admin writes, no hard deletes) ----------
+    match /departments/{id} {
+      allow read: if isActiveUser();
+      allow create, update: if isAdmin() && stamped()
+        && validName(request.resource.data.name)
+        && validCode(request.resource.data.code)
+        && request.resource.data.active is bool;
+      allow delete: if false;
+    }
+
+    match /classes/{id} {
+      allow read: if isActiveUser();
+      allow create, update: if isAdmin() && stamped()
+        && validName(request.resource.data.name)
+        && request.resource.data.departmentId is string
+        && request.resource.data.active is bool;
+      allow delete: if false;
+    }
+
+    match /subjects/{id} {
+      allow read: if isActiveUser();
+      allow create, update: if isAdmin() && stamped()
+        && validName(request.resource.data.name)
+        && validCode(request.resource.data.code)
+        && request.resource.data.departmentId is string
+        && request.resource.data.active is bool;
+      allow delete: if false;
+    }
+
+    match /assignments/{id} {
+      allow read: if isAdmin()
+        || (isTeacher() && resource.data.teacherId == request.auth.uid);
+      allow create, update: if isAdmin() && stamped()
+        && request.resource.data.classId is string
+        && request.resource.data.subjectId is string
+        && request.resource.data.teacherId is string
+        && request.resource.data.active is bool
+        && id == request.resource.data.classId + '_' + request.resource.data.subjectId;
+      allow delete: if false;
+    }
+
+    // ---------- settings ----------
+    match /settings/{docId} {
+      allow read: if isActiveUser();
+      allow create, update: if isAdmin() && stamped() && docId == 'college'
+        && request.resource.data.latitude is number
+        && request.resource.data.latitude >= -90 && request.resource.data.latitude <= 90
+        && request.resource.data.longitude is number
+        && request.resource.data.longitude >= -180 && request.resource.data.longitude <= 180
+        && request.resource.data.radiusMeters is number
+        && request.resource.data.radiusMeters >= 20 && request.resource.data.radiusMeters <= 5000
+        && request.resource.data.maxAccuracyMeters is number
+        && request.resource.data.maxAccuracyMeters >= 10 && request.resource.data.maxAccuracyMeters <= 1000
+        && request.resource.data.defaultSessionMinutes is number
+        && request.resource.data.defaultSessionMinutes >= 1 && request.resource.data.defaultSessionMinutes <= 240
+        && request.resource.data.qrWindowSeconds is number
+        && request.resource.data.qrWindowSeconds >= 10 && request.resource.data.qrWindowSeconds <= 120;
+      allow delete: if false;
+    }
+
+    // ---------- sessions (created/closed by Cloud Functions only) ----------
+    match /sessions/{sessionId} {
+      allow read: if isAdmin()
+        || (isTeacher() && resource.data.teacherId == request.auth.uid)
+        || (isStudent() && resource.data.classId == studentClassId());
+      allow write: if false;
+    }
+
+    // Per-session HMAC secrets: nobody on the client can ever read these.
+    match /sessionSecrets/{sessionId} {
+      allow read, write: if false;
+    }
+
+    // ---------- attendance (written by Cloud Functions only) ----------
+    match /attendance/{recordId} {
+      allow read: if isAdmin()
+        || (isTeacher() && resource.data.teacherId == request.auth.uid)
+        || (isStudent() && resource.data.studentId == request.auth.uid);
+      allow write: if false;
+    }
+
+    // ---------- audit logs ----------
+    match /auditLogs/{logId} {
+      allow read: if isAdmin();
+      allow write: if false;
+    }
+
+    // Everything else is denied by default.
+  }
+}

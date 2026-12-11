@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>SmartAttend</title>
+  <link rel="stylesheet" href="/css/styles.css">
+</head>
+<body>
+  <div class="page-loader" role="status"><span>Loading…</span></div>
+  <script type="module">
+    import { isConfigured } from "/js/firebase/firebase-init.js";
+    import { waitForUser, loadSession, ROLE_HOME } from "/js/auth/auth.js";
+    (async () => {
+      if (!isConfigured) return window.location.replace("/pages/login.html");
+      const user = await waitForUser();
+      if (!user) return window.location.replace("/pages/login.html");
+      try {
+        const s = await loadSession(user);
+        window.location.replace(ROLE_HOME[s.role] || "/pages/login.html");
+      } catch { window.location.replace("/pages/login.html"); }
+    })();
+  </script>
+</body>
+</html>
